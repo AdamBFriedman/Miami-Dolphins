@@ -23,20 +23,24 @@ def rows(url):
         yield from csv.DictReader(io.TextIOWrapper(response, encoding="utf-8-sig"))
 
 
+def player_identity(row, year):
+    name = row.get("full_name", "").strip()
+    if not name:
+        raise ValueError(f"{year} roster contains a Miami player without a name")
+    number = row.get("jersey_number", "").strip()
+    if not number or (number == "0" and year < 2023):
+        number = None
+    player_id = row.get("gsis_id", "").strip() or f"{name}|{number or ''}"
+    return player_id, name, number
+
+
 def load_roster(year):
     players = {}
     url = f"{BASE}/rosters/roster_{year}.csv"
     for row in rows(url):
         if row.get("team") != "MIA":
             continue
-        name = row.get("full_name", "").strip()
-        if not name:
-            raise ValueError(f"{year} roster contains a Miami player without a name")
-        player_id = row.get("gsis_id", "").strip()
-        number = row.get("jersey_number", "").strip()
-        if not number or (number == "0" and year < 2023):
-            number = None
-        key = player_id or f"{name}|{number or ''}"
+        key, name, number = player_identity(row, year)
         player = {
             "id": key,
             "name": name,

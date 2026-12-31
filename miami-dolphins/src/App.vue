@@ -2,22 +2,26 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import PlayerCard from './components/PlayerCard.vue';
 import initialRosters from './data/rosters.json';
+import initialPhotos from './data/photos.json';
 import logo from './assets/logo.png';
 import offense from './miamiDolphinsOffense.js';
 import defense from './miamiDolphinsDefense.js';
 
 const LIVE_DATA_URL = 'https://raw.githubusercontent.com/AdamBFriedman/Miami-Dolphins/roster-data/miami-dolphins/src/data/rosters.json';
+const LIVE_PHOTOS_URL = 'https://raw.githubusercontent.com/AdamBFriedman/Miami-Dolphins/roster-data/miami-dolphins/src/data/photos.json';
 const images = import.meta.glob('./assets/*.png', { eager: true, query: '?url', import: 'default' });
-const photos = Object.fromEntries([...offense, ...defense].map((player) => [
+const originalPhotos = Object.fromEntries([...offense, ...defense].map((player) => [
   `${player.firstName} ${player.lastName}`.toLowerCase(),
   images[`./${player.src}`],
 ]));
 
 const rosters = ref(initialRosters);
+const photos = ref(initialPhotos);
 const years = computed(() => Object.keys(rosters.value.seasons).sort((a, b) => Number(b) - Number(a)));
 const selectedYear = ref(years.value[0]);
 const team = ref('all');
 const updateMessage = ref('Checking for roster updates…');
+const photoUpdateMessage = ref('Checking for photo updates…');
 const season = computed(() => rosters.value.seasons[selectedYear.value]);
 const players = computed(() => {
   if (team.value === 'all') return season.value.players;
@@ -40,6 +44,27 @@ function isValidRosters(data) {
     );
 }
 
+function validUrl(value, hosts) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && hosts.includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isValidPhotos(data) {
+  return data && typeof data.generatedAt === 'string' && !Number.isNaN(Date.parse(data.generatedAt)) &&
+    data.photos && typeof data.photos === 'object' && !Array.isArray(data.photos) &&
+    Object.values(data.photos).every((photo) => photo &&
+      validUrl(photo.url, ['upload.wikimedia.org', 'thumb.wikimedia.org']) &&
+      validUrl(photo.source, ['commons.wikimedia.org']) &&
+      typeof photo.author === 'string' && photo.author.length > 0 &&
+      typeof photo.license === 'string' && photo.license.length > 0 &&
+      (photo.licenseUrl === null || validUrl(photo.licenseUrl, ['creativecommons.org'])) &&
+      typeof photo.resized === 'boolean');
+}
+
 onMounted(async () => {
   try {
     const response = await fetch(LIVE_DATA_URL, { cache: 'no-store' });
@@ -57,6 +82,24 @@ onMounted(async () => {
   } catch (error) {
     console.warn('Unable to load the latest roster data:', error);
     updateMessage.value = 'Live updates are unavailable; showing the included roster snapshot.';
+  }
+});
+
+onMounted(async () => {
+  try {
+    const response = await fetch(LIVE_PHOTOS_URL, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`Photo update returned HTTP ${response.status}`);
+    const data = await response.json();
+    if (!isValidPhotos(data)) throw new Error('Photo update has an invalid format');
+    if (Date.parse(data.generatedAt) < Date.parse(initialPhotos.generatedAt)) {
+      photoUpdateMessage.value = 'Showing the newer included photo index.';
+      return;
+    }
+    photos.value = data;
+    photoUpdateMessage.value = 'Photo updates are available automatically.';
+  } catch (error) {
+    console.warn('Unable to load the latest photo data:', error);
+    photoUpdateMessage.value = 'Live photo updates are unavailable; showing the included photo index.';
   }
 });
 </script>
@@ -82,6 +125,7 @@ onMounted(async () => {
             Browse players listed for a season. Players may have joined or left at different times during the year.
           </p>
           <p class="update-message" role="status">{{ updateMessage }}</p>
+          <p class="update-message" role="status">{{ photoUpdateMessage }}</p>
         </div>
         <div class="filters">
           <div class="field">
@@ -120,7 +164,7 @@ onMounted(async () => {
             v-for="player in players"
             :key="player.id"
             :player="player"
-            :photo="selectedYear === '2021' ? photos[player.name.toLowerCase()] : undefined"
+            :photo="(selectedYear === '2021' && originalPhotos[player.name.toLowerCase()]) || photos.photos[player.id]"
           />
         </div>
       </section>
@@ -130,7 +174,8 @@ onMounted(async () => {
         Roster and depth chart data: <a href="https://github.com/nflverse/nflverse-data">nflverse</a>;
         schedule data: <a href="https://github.com/nflverse/nfldata">Lee Sharpe / nflverse</a>.
         Data adapted under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
-        Original player photos are available for the 2021 roster.
+        Player photos include original 2021 photos and credited images from Wikimedia Commons.
+        Players without an available image are shown with initials.
       </p>
     </footer>
   </div>

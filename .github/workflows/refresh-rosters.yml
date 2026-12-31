@@ -17,35 +17,48 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Load the latest published snapshot
+      - name: Load the latest published snapshots
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          path=miami-dolphins/src/data/rosters.json
-          cp "$path" "$RUNNER_TEMP/bundled.json"
           if git ls-remote --exit-code --heads origin roster-data > /dev/null; then
             git fetch --no-tags origin roster-data
-            git show "FETCH_HEAD:$path" > "$RUNNER_TEMP/previous.json"
-            python3 -c 'import json,shutil,sys; old,new,dest=sys.argv[1:]; a=json.load(open(old)); b=json.load(open(new)); shutil.copyfile(new if b["generatedAt"] > a["generatedAt"] else old,dest)' "$RUNNER_TEMP/previous.json" "$RUNNER_TEMP/bundled.json" "$path"
+            source_ref=FETCH_HEAD
           else
             result=$?
             if [ "$result" -ne 2 ]; then exit "$result"; fi
             gh api -X POST "repos/$REPOSITORY/git/refs" -f ref=refs/heads/roster-data -f sha="$GITHUB_SHA"
-            cp "$path" "$RUNNER_TEMP/previous.json"
+            source_ref="$GITHUB_SHA"
           fi
-      - name: Refresh recent seasons
-        run: python3 miami-dolphins/scripts/update_rosters.py --recent
-      - name: Publish changed data
+          echo "$source_ref" > "$RUNNER_TEMP/source-ref"
+          for name in rosters photos; do
+            path="miami-dolphins/src/data/$name.json"
+            cp "$path" "$RUNNER_TEMP/bundled-$name.json"
+            if [ -n "$(git ls-tree --name-only "$source_ref" -- "$path")" ]; then
+              git show "$source_ref:$path" > "$RUNNER_TEMP/previous-$name.json"
+              python3 -c 'import json,shutil,sys; old,new,dest=sys.argv[1:]; a=json.load(open(old)); b=json.load(open(new)); shutil.copyfile(new if b["generatedAt"] > a["generatedAt"] else old,dest)' "$RUNNER_TEMP/previous-$name.json" "$RUNNER_TEMP/bundled-$name.json" "$path"
+            else
+              : > "$RUNNER_TEMP/previous-$name.json"
+            fi
+          done
+      - name: Refresh and publish changed snapshots
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          path=miami-dolphins/src/data/rosters.json
-          if cmp -s "$path" "$RUNNER_TEMP/previous.json"; then
-            echo "Roster data is unchanged."
-            exit 0
-          fi
-          sha=$(gh api "repos/$REPOSITORY/contents/$path?ref=roster-data" --jq .sha)
-          python3 -c 'import base64,json,sys; path,sha,out=sys.argv[1:]; json.dump({"message":"Refresh roster data","branch":"roster-data","sha":sha,"content":base64.b64encode(open(path,"rb").read()).decode()},open(out,"w"))' "$path" "$sha" "$RUNNER_TEMP/update.json"
-          gh api -X PUT "repos/$REPOSITORY/contents/$path" --input "$RUNNER_TEMP/update.json" --jq '.commit.sha'
+          source_ref=$(cat "$RUNNER_TEMP/source-ref")
+          for name in rosters photos; do
+            path="miami-dolphins/src/data/$name.json"
+            python3 "miami-dolphins/scripts/update_$name.py" --recent
+            if cmp -s "$path" "$RUNNER_TEMP/previous-$name.json"; then
+              echo "$name data is unchanged."
+              continue
+            fi
+            sha=""
+            if [ -n "$(git ls-tree --name-only "$source_ref" -- "$path")" ]; then
+              sha=$(git rev-parse "$source_ref:$path")
+            fi
+            python3 -c 'import base64,json,sys; path,sha,out=sys.argv[1:]; data={"message":"Refresh roster data","branch":"roster-data","content":base64.b64encode(open(path,"rb").read()).decode()}; data.update({"sha":sha} if sha else {}); json.dump(data,open(out,"w"))' "$path" "$sha" "$RUNNER_TEMP/update.json"
+            gh api -X PUT "repos/$REPOSITORY/contents/$path" --input "$RUNNER_TEMP/update.json" --jq '.commit.sha'
+          done

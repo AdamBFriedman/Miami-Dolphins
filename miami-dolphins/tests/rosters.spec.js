@@ -76,6 +76,49 @@ test('cards fit the viewport and retain keyboard interaction', async ({ page }) 
     expect(dialog.message()).toBe('Coming soon!');
     await dialog.accept();
   });
-  await page.locator('.player-card').first().focus();
+  await page.locator('.card-button').first().focus();
   await page.keyboard.press('Enter');
+});
+
+test('credited live photos appear and broken photos fall back to initials', async ({ page }) => {
+  const updated = structuredClone(data);
+  updated.generatedAt = '2099-01-01T00:00:00Z';
+  updated.seasons['2098'] = {
+    players: [
+      { id: 'photo-player', name: 'Photo Player', position: 'QB', number: '1' },
+      { id: 'broken-player', name: 'Broken Player', position: 'WR', number: '2' },
+    ],
+    depth: null,
+  };
+  const photo = {
+    url: 'https://upload.wikimedia.org/example.png',
+    source: 'https://commons.wikimedia.org/wiki/File:Example.png',
+    author: 'Example Photographer',
+    license: 'CC BY 4.0',
+    licenseUrl: 'https://creativecommons.org/licenses/by/4.0/',
+    resized: true,
+  };
+  await page.route('**/roster-data/**/rosters.json', (route) => route.fulfill({ json: updated }));
+  await page.route('**/roster-data/**/photos.json', (route) => route.fulfill({
+    json: { generatedAt: '2099-01-01T00:00:00Z', photos: {
+      'photo-player': photo,
+      'broken-player': { ...photo, url: 'https://upload.wikimedia.org/broken.png' },
+    } },
+  }));
+  await page.route('https://upload.wikimedia.org/example.png', (route) => route.fulfill({
+    contentType: 'image/png',
+    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lWQAAAAASUVORK5CYII=', 'base64'),
+  }));
+  await page.route('https://upload.wikimedia.org/broken.png', (route) => route.abort());
+  await page.goto('/');
+  const card = page.locator('.player-card').filter({ has: page.getByRole('button', { name: /Photo Player/ }) });
+  await expect(card.locator('img')).toHaveAttribute('src', photo.url);
+  await expect(card.getByRole('link', { name: photo.author })).toHaveAttribute('href', photo.source);
+  await expect(card.getByRole('link', { name: photo.license })).toHaveAttribute('href', photo.licenseUrl);
+  await expect(card.getByText('resized', { exact: false })).toBeVisible();
+  const brokenCard = page.locator('.player-card').filter({ has: page.getByRole('button', { name: /Broken Player/ }) });
+  await expect(brokenCard.locator('.initials')).toHaveText('BP');
+  await expect(brokenCard.locator('img')).toHaveCount(0);
+  await expect(brokenCard.locator('.photo-credit')).toHaveCount(0);
+  await expect(page.getByText('Photo updates are available automatically.')).toBeVisible();
 });
