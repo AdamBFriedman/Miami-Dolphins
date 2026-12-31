@@ -1,0 +1,51 @@
+name: Refresh roster data
+
+on:
+  schedule:
+    - cron: '23 8 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-rosters
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Load the latest published snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          path=miami-dolphins/src/data/rosters.json
+          cp "$path" "$RUNNER_TEMP/bundled.json"
+          if git ls-remote --exit-code --heads origin roster-data > /dev/null; then
+            git fetch --no-tags origin roster-data
+            git show "FETCH_HEAD:$path" > "$RUNNER_TEMP/previous.json"
+            python3 -c 'import json,shutil,sys; old,new,dest=sys.argv[1:]; a=json.load(open(old)); b=json.load(open(new)); shutil.copyfile(new if b["generatedAt"] > a["generatedAt"] else old,dest)' "$RUNNER_TEMP/previous.json" "$RUNNER_TEMP/bundled.json" "$path"
+          else
+            result=$?
+            if [ "$result" -ne 2 ]; then exit "$result"; fi
+            gh api -X POST "repos/$REPOSITORY/git/refs" -f ref=refs/heads/roster-data -f sha="$GITHUB_SHA"
+            cp "$path" "$RUNNER_TEMP/previous.json"
+          fi
+      - name: Refresh recent seasons
+        run: python3 miami-dolphins/scripts/update_rosters.py --recent
+      - name: Publish changed data
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          path=miami-dolphins/src/data/rosters.json
+          if cmp -s "$path" "$RUNNER_TEMP/previous.json"; then
+            echo "Roster data is unchanged."
+            exit 0
+          fi
+          sha=$(gh api "repos/$REPOSITORY/contents/$path?ref=roster-data" --jq .sha)
+          python3 -c 'import base64,json,sys; path,sha,out=sys.argv[1:]; json.dump({"message":"Refresh roster data","branch":"roster-data","sha":sha,"content":base64.b64encode(open(path,"rb").read()).decode()},open(out,"w"))' "$path" "$sha" "$RUNNER_TEMP/update.json"
+          gh api -X PUT "repos/$REPOSITORY/contents/$path" --input "$RUNNER_TEMP/update.json" --jq '.commit.sha'
